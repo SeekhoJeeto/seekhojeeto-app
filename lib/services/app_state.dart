@@ -125,8 +125,14 @@ class AppState extends ChangeNotifier {
           if (m is! Map) continue;
           if (name == 'meta.json') {
             decoded['meta'] = m;
+          } else if (name == 'tests.json') {
+            // Test papers are not part of the question bank - skip them.
+            continue;
           } else {
-            m.forEach((k, v) => decoded['$k'] = v);
+            // MERGE, do not replace: english.json and english_2.json each
+            // hold half of the English groups, so replacing would drop the
+            // other half.
+            m.forEach((k, v) => _mergeSection(decoded, '$k', v));
           }
         } catch (_) {
           // one file failing must not stop the rest
@@ -272,11 +278,45 @@ class AppState extends ChangeNotifier {
     return groups;
   }
 
+  /// Merge one section of a data file into the bank that is being built.
+  /// Class lists and {name, qs} groups are appended, anything else replaced.
+  void _mergeSection(Map<String, dynamic> into, String key, dynamic value) {
+    final current = into[key];
+    if (current is Map && value is Map) {
+      final dst = Map<String, dynamic>.from(current);
+      value.forEach((g, item) {
+        final have = dst['$g'];
+        if (have is List && item is List) {
+          dst['$g'] = [...have, ...item];
+        } else if (have is Map &&
+            item is Map &&
+            have['qs'] is List &&
+            item['qs'] is List) {
+          dst['$g'] = {
+            ...have,
+            ...item,
+            'qs': [...(have['qs'] as List), ...(item['qs'] as List)],
+          };
+        } else {
+          dst['$g'] = item;
+        }
+      });
+      into[key] = dst;
+    } else {
+      into[key] = value;
+    }
+  }
+
+  /// Parse a question list. A single malformed item must never blank the app,
+  /// so each one is parsed defensively and skipped when it does not fit.
   List<Question> _questionsOf(dynamic list) {
     final out = <Question>[];
     if (list is List) {
       for (final e in list) {
-        if (e is Map<String, dynamic>) out.add(Question.fromJson(e));
+        if (e is Map) {
+          final q = Question.tryFromJson(Map<String, dynamic>.from(e));
+          if (q != null) out.add(q);
+        }
       }
     }
     return out;

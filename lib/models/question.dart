@@ -12,6 +12,38 @@ class Question {
     required this.explanation,
   });
 
+  /// Parse one question, or return null when the shape does not fit.
+  /// One bad item in a data file must not blank the whole bank.
+  static Question? tryFromJson(Map<String, dynamic> j) {
+    try {
+      final q = j['q'];
+      final o = j['o'];
+      final e = j['e'];
+      final a = j['a'];
+      if (q is! Map || o is! Map || e is! Map || a is! num) return null;
+
+      final text = <String, String>{};
+      q.forEach((k, v) => text['$k'] = '$v');
+
+      final opts = <String, List<String>>{};
+      o.forEach((k, v) {
+        if (v is List) opts['$k'] = v.map((x) => '$x').toList();
+      });
+      if (text['en'] == null || text['en']!.isEmpty) return null;
+      if (opts['en'] == null || opts['en']!.length != 4) return null;
+
+      final exp = <String, String>{};
+      e.forEach((k, v) => exp['$k'] = '$v');
+
+      final idx = a.toInt();
+      if (idx < 0 || idx > 3) return null;
+
+      return Question(text: text, options: opts, answer: idx, explanation: exp);
+    } catch (_) {
+      return null;
+    }
+  }
+
   factory Question.fromJson(Map<String, dynamic> j) {
     final text = <String, String>{};
     (j['q'] as Map).forEach((k, v) => text['$k'] = '$v');
