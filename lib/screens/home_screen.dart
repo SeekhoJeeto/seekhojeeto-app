@@ -66,17 +66,13 @@ class HomeScreen extends StatelessWidget {
                 _progressHeader(context, progress, auth),
                 const SizedBox(height: 12),
                 Text(
-                  'Namaste! Choose a subject',
+                  'Namaste! What would you like to do?',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 12),
                 _testSeriesCard(context),
-                for (var i = 0; i < state.subjects.length; i++)
-                  _subjectCard(
-                    context,
-                    state.subjects[i],
-                    _colors[i % _colors.length],
-                  ),
+                _allSubjectsCard(context, state),
+                _valuesCard(context, state),
                 const SizedBox(height: 16),
                 Center(
                   child: Text(
@@ -207,6 +203,90 @@ class HomeScreen extends StatelessWidget {
         onTap: () => _openGroups(context, subject),
       ),
     );
+  }
+
+  Widget _allSubjectsCard(BuildContext context, AppState state) {
+    final count = state.subjects.where((s) => s.id != 'traditions').length;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        leading: CircleAvatar(
+          backgroundColor: Colors.blue.withAlpha(38),
+          child: const Icon(Icons.grid_view, color: Colors.blue),
+        ),
+        title: const Text(
+          'All Subjects',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+        ),
+        subtitle: Text(
+          count == 0
+              ? 'Loading subjects...'
+              : '$count subjects \u2022 Science, Maths, SST, English and more',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: count == 0 ? null : () => _openAllSubjects(context, state),
+      ),
+    );
+  }
+
+  Widget _valuesCard(BuildContext context, AppState state) {
+    Subject? traditions;
+    for (final s in state.subjects) {
+      if (s.id == 'traditions') traditions = s;
+    }
+    final n = traditions == null ? 0 : _questionCount(traditions);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        leading: CircleAvatar(
+          backgroundColor: Colors.green.withAlpha(38),
+          child: const Icon(Icons.spa, color: Colors.green),
+        ),
+        title: const Text(
+          'Values & Religion',
+          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+        ),
+        subtitle: Text(
+          n == 0 ? 'Loading questions...' : '$n questions \u2022 values, sikh, hindu, muslim, christian, jain, buddhist',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: traditions == null ? null : () => _openGroups(context, traditions!),
+      ),
+    );
+  }
+
+  void _openAllSubjects(BuildContext context, AppState state) {
+    final list =
+        state.subjects.where((s) => s.id != 'traditions').toList(growable: false);
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('All Subjects')),
+          body: ListView(
+            padding: const EdgeInsets.all(12),
+            children: [
+              for (var i = 0; i < list.length; i++)
+                _subjectCard(context, list[i], _colors[i % _colors.length]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  int _questionCount(Subject subject) {
+    var n = 0;
+    for (final g in subject.groups) {
+      n += g.questions.length;
+    }
+    for (final part in subject.parts) {
+      for (final g in part.groups) {
+        n += g.questions.length;
+      }
+    }
+    return n;
   }
 
   void _openGroups(BuildContext context, Subject subject) {
