@@ -117,8 +117,8 @@ class AppState extends ChangeNotifier {
     }
 
     Future<void> fetchOne(String name) async {
-      // Test papers are not part of the question bank, so they are never
-      // fetched here: that alone saves a 12 MB download on every open.
+      // Test papers are not part of the question bank and are not listed in
+      // the manifest; the guard stays so they are never pulled in here.
       if (name == 'tests.json') return;
       try {
         final r = await http
