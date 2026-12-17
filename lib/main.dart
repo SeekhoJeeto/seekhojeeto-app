@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -23,9 +21,7 @@ Future<void> main() async {
   }
 
   final state = AppState();
-  // Never block the first frame on the question bank: the app draws straight
-  // away and the home screen fills in as the data files arrive.
-  unawaited(state.init());
+  await state.init();
 
   final progress = ProgressService(auth);
 
