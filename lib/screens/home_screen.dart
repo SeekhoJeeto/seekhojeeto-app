@@ -95,19 +95,6 @@ class HomeScreen extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (state.missingFiles.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Center(
-                      child: Text(
-                        'Some data did not load: '
-                        '${state.missingFiles.join(', ')}. '
-                        'Check the internet and tap refresh.',
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(color: Colors.orange),
-                      ),
-                    ),
-                  ),
               ],
             ),
     );
