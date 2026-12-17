@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -64,6 +66,9 @@ class AppState extends ChangeNotifier {
   bool loading = true;
   String? error;
 
+  /// Data files that could not be fetched in the last load, if any.
+  List<String> missingFiles = [];
+
   List<Subject> subjects = [];
   String lastUpdated = '';
 
@@ -87,18 +92,36 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Files that carry the biggest sections are fetched first, so the subjects
+  /// a student is most likely to open are ready soonest.
+  static const List<String> _firstFiles = [
+    'languages_2.json',
+    'english_2.json',
+    'science_2.json',
+  ];
+
+  List<String> _priorityOrder(List<String> files) {
+    final first = <String>[];
+    final rest = <String>[];
+    for (final f in files) {
+      (_firstFiles.contains(f) ? first : rest).add(f);
+    }
+    return [...first, ...rest];
+  }
+
   Future<void> loadData() async {
     loading = true;
     error = null;
+    missingFiles = [];
     notifyListeners();
 
-    // The bank is ~35 MB across the manifest files. Downloading them one after
+    // The bank is ~33 MB across the manifest files. Downloading them one after
     // another and only then drawing the home screen made the app feel stuck on
-    // open, so the files now arrive in parallel and are merged in manifest
-    // order: the home screen shows the first subject as soon as it is parsed
-    // and the rest fill in behind it.
-    final files = await _dataFiles();
+    // open, so the files arrive in parallel, are merged in manifest order, and
+    // the home screen shows the first subject as soon as it is parsed.
+    final files = _priorityOrder(await _dataFiles());
     final received = <String, Map<String, dynamic>>{};
+    final rawText = <String, String>{};
 
     void rebuild() {
       final merged = <String, dynamic>{};
@@ -116,25 +139,75 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     }
 
+    // meta.json is tiny and tells us whether the copy saved on this phone is
+    // still the current one.
+    String? stamp;
+    try {
+      final r = await http
+          .get(Uri.parse(baseUrl + 'meta.json'))
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode == 200 && r.bodyBytes.isNotEmpty) {
+        final text = utf8.decode(r.bodyBytes, allowMalformed: true);
+        final m = json.decode(text);
+        if (m is Map) {
+          received['meta.json'] = Map<String, dynamic>.from(m);
+          rawText['meta.json'] = text;
+          stamp = '${m['last_updated'] ?? ''}';
+        }
+      }
+    } catch (_) {
+      // Offline: the cached copy, if any, is still good enough.
+    }
+
+    final cachedStamp = await _readCache('_stamp');
+    final cacheFresh = stamp != null && stamp.isNotEmpty && cachedStamp == stamp;
+
     Future<void> fetchOne(String name) async {
       // Test papers are not part of the question bank and are not listed in
       // the manifest; the guard stays so they are never pulled in here.
-      if (name == 'tests.json') return;
-      try {
-        final r = await http
-            .get(Uri.parse(baseUrl + name))
-            .timeout(const Duration(seconds: 20));
-        if (r.statusCode != 200 || r.bodyBytes.isEmpty) return;
-        // raw.githubusercontent.com serves these files as
-        // application/octet-stream with no charset, and package:http then
-        // falls back to Latin-1. Decode the raw bytes as UTF-8 ourselves so
-        // Hindi and the other Indian scripts show up correctly.
-        final m = json.decode(utf8.decode(r.bodyBytes, allowMalformed: true));
-        if (m is! Map) return;
-        received[name] = Map<String, dynamic>.from(m);
-        rebuild();
-      } catch (_) {
-        // one file failing must not stop the rest
+      if (name == 'tests.json' || name == 'meta.json') return;
+
+      if (cacheFresh) {
+        final cached = await _readCache(name);
+        if (cached != null) {
+          try {
+            final m = json.decode(cached);
+            if (m is Map) {
+              received[name] = Map<String, dynamic>.from(m);
+              rebuild();
+              return;
+            }
+          } catch (_) {
+            // fall through to the network copy
+          }
+        }
+      }
+
+      // Two attempts: a big file on a weak connection often needs a retry,
+      // and a silently missing file means a whole subject disappears.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final r = await http
+              .get(Uri.parse(baseUrl + name))
+              .timeout(const Duration(seconds: 45));
+          if (r.statusCode != 200 || r.bodyBytes.isEmpty) {
+            if (r.statusCode == 404) return; // genuinely absent, no retry
+            continue;
+          }
+          // raw.githubusercontent.com serves these files as
+          // application/octet-stream with no charset, and package:http then
+          // falls back to Latin-1. Decode the raw bytes as UTF-8 ourselves so
+          // Hindi and the other Indian scripts show up correctly.
+          final text = utf8.decode(r.bodyBytes, allowMalformed: true);
+          final m = json.decode(text);
+          if (m is! Map) return;
+          received[name] = Map<String, dynamic>.from(m);
+          rawText[name] = text;
+          rebuild();
+          return;
+        } catch (_) {
+          // try again, then give up on this file
+        }
       }
     }
 
@@ -151,6 +224,16 @@ class AppState extends ChangeNotifier {
     }
 
     await Future.wait(List<Future<void>>.generate(workers, (_) => worker()));
+
+    missingFiles = files
+        .where((f) => f != 'meta.json' && !received.containsKey(f))
+        .toList();
+
+    // Save what came through so the next open needs no network at all. Done in
+    // the background: it must never delay the list the student is reading.
+    if (!cacheFresh && stamp != null && stamp.isNotEmpty && rawText.isNotEmpty) {
+      unawaited(_saveCache(rawText, stamp));
+    }
 
     if (subjects.isEmpty) {
       // Nothing came through from the manifest: fall back to the old single
@@ -177,6 +260,49 @@ class AppState extends ChangeNotifier {
 
     loading = false;
     notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- cache
+  // Raw file copies kept in the app's cache directory. They only save the
+  // download, never change what the data means, and every step is best effort:
+  // a cache problem must never stop the app from loading.
+
+  Directory? _cacheDir() {
+    try {
+      final d = Directory('${Directory.systemTemp.path}/sj_bank');
+      if (!d.existsSync()) d.createSync(recursive: true);
+      return d;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> _readCache(String name) async {
+    try {
+      final d = _cacheDir();
+      if (d == null) return null;
+      final f = File('${d.path}/$name');
+      if (!f.existsSync()) return null;
+      final s = await f.readAsString();
+      return s.isEmpty ? null : s;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _writeCache(String name, String text) async {
+    try {
+      final d = _cacheDir();
+      if (d == null) return;
+      await File('${d.path}/$name').writeAsString(text);
+    } catch (_) {}
+  }
+
+  Future<void> _saveCache(Map<String, String> texts, String stamp) async {
+    for (final e in texts.entries) {
+      await _writeCache(e.key, e.value);
+    }
+    await _writeCache('_stamp', stamp);
   }
 
   Future<String> _bundled() async {
