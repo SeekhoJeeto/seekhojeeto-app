@@ -92,56 +92,89 @@ class AppState extends ChangeNotifier {
     error = null;
     notifyListeners();
 
-    String? body;
-    try {
-      final resp = await http
-          .get(Uri.parse(dataUrl))
-          .timeout(const Duration(seconds: 15));
-      if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
-        // raw.githubusercontent.com serves questions.json as
+    // The bank is ~35 MB across the manifest files. Downloading them one after
+    // another and only then drawing the home screen made the app feel stuck on
+    // open, so the files now arrive in parallel and are merged in manifest
+    // order: the home screen shows the first subject as soon as it is parsed
+    // and the rest fill in behind it.
+    final files = await _dataFiles();
+    final received = <String, Map<String, dynamic>>{};
+
+    void rebuild() {
+      final merged = <String, dynamic>{};
+      for (final name in files) {
+        final m = received[name];
+        if (m == null) continue;
+        if (name == 'meta.json') {
+          merged['meta'] = m;
+        } else {
+          m.forEach((k, v) => _mergeSection(merged, '$k', v));
+        }
+      }
+      _build(merged);
+      if (loading && subjects.isNotEmpty) loading = false;
+      notifyListeners();
+    }
+
+    Future<void> fetchOne(String name) async {
+      // Test papers are not part of the question bank, so they are never
+      // fetched here: that alone saves a 12 MB download on every open.
+      if (name == 'tests.json') return;
+      try {
+        final r = await http
+            .get(Uri.parse(baseUrl + name))
+            .timeout(const Duration(seconds: 20));
+        if (r.statusCode != 200 || r.bodyBytes.isEmpty) return;
+        // raw.githubusercontent.com serves these files as
         // application/octet-stream with no charset, and package:http then
         // falls back to Latin-1. Decode the raw bytes as UTF-8 ourselves so
         // Hindi and the other Indian scripts show up correctly.
-        final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
-        if (text.trim().isNotEmpty) body = text;
+        final m = json.decode(utf8.decode(r.bodyBytes, allowMalformed: true));
+        if (m is! Map) return;
+        received[name] = Map<String, dynamic>.from(m);
+        rebuild();
+      } catch (_) {
+        // one file failing must not stop the rest
       }
-    } catch (_) {
-      // Offline or blocked - fall back to the bundled copy.
     }
-    body ??= await _bundled();
 
-    try {
-      final decoded = json.decode(body) as Map<String, dynamic>;
-      // Pull in every file listed in manifest.json (science, maths, sst,
-      // values, english, hindi, meta). A missing file is skipped.
-      final files = await _dataFiles();
-      for (final name in files) {
-        try {
-          final r = await http
-              .get(Uri.parse(baseUrl + name))
-              .timeout(const Duration(seconds: 15));
-          if (r.statusCode != 200 || r.bodyBytes.isEmpty) continue;
-          final m = json.decode(utf8.decode(r.bodyBytes, allowMalformed: true));
-          if (m is! Map) continue;
-          if (name == 'meta.json') {
-            decoded['meta'] = m;
-          } else if (name == 'tests.json') {
-            // Test papers are not part of the question bank - skip them.
-            continue;
-          } else {
-            // MERGE, do not replace: english.json and english_2.json each
-            // hold half of the English groups, so replacing would drop the
-            // other half.
-            m.forEach((k, v) => _mergeSection(decoded, '$k', v));
-          }
-        } catch (_) {
-          // one file failing must not stop the rest
-        }
+    // Six downloads at a time: much faster on mobile data, still gentle on
+    // the host.
+    const int workers = 6;
+    var next = 0;
+    Future<void> worker() async {
+      while (true) {
+        final i = next++;
+        if (i >= files.length) return;
+        await fetchOne(files[i]);
       }
-      _build(decoded);
-    } catch (_) {
-      error = 'Questions could not be loaded.';
     }
+
+    await Future.wait(List<Future<void>>.generate(workers, (_) => worker()));
+
+    if (subjects.isEmpty) {
+      // Nothing came through from the manifest: fall back to the old single
+      // file snapshot, then to the copy bundled inside the app.
+      String? body;
+      try {
+        final resp = await http
+            .get(Uri.parse(dataUrl))
+            .timeout(const Duration(seconds: 15));
+        if (resp.statusCode == 200 && resp.bodyBytes.isNotEmpty) {
+          final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
+          if (text.trim().isNotEmpty) body = text;
+        }
+      } catch (_) {
+        // Offline or blocked - fall back to the bundled copy.
+      }
+      body ??= await _bundled();
+      try {
+        final decoded = json.decode(body);
+        if (decoded is Map<String, dynamic>) _build(decoded);
+      } catch (_) {}
+      if (subjects.isEmpty) error = 'Questions could not be loaded.';
+    }
+
     loading = false;
     notifyListeners();
   }
